@@ -29,6 +29,9 @@ namespace
 {
     constexpr uint32 AOE_LOOT_STACK_LIMIT = 200;
 
+    // NUM_GROUP_LOOT_FRAMES in the client UI, which drops any further rolls.
+    constexpr uint32 CLIENT_ROLL_FRAMES = 4;
+
     bool MailEnabled = false;
 
     // Loot window opened by the module, kept on the player.
@@ -354,6 +357,105 @@ namespace
                 isPending);
     }
 
+    // Rolls start when a corpse is first opened. Master Loot has none, and
+    // sends its candidate list for the opened corpse only.
+    bool StartsRollsOnOpen(Player const* player, Creature const* creature)
+    {
+        Group const* group = player->GetGroup();
+
+        return group &&
+            group == creature->GetLootRecipientGroup() &&
+            creature->loot.loot_type == LOOT_NONE &&
+            (group->GetLootMethod() == GROUP_LOOT ||
+                group->GetLootMethod() == NEED_BEFORE_GREED);
+    }
+
+    // The rows Group::GroupLoot and Group::NeedBeforeGreed roll.
+    std::vector<LootItem const*> GetRollRows(
+        Loot const& loot,
+        ItemQualities threshold)
+    {
+        std::vector<LootItem const*> rows;
+
+        for (LootItem const& item : loot.items)
+        {
+            ItemTemplate const* proto =
+                sObjectMgr->GetItemTemplate(item.itemid);
+
+            if (proto && !item.freeforall &&
+                proto->Quality >= uint32(threshold))
+            {
+                rows.push_back(&item);
+            }
+        }
+
+        for (LootItem const& item : loot.quest_items)
+        {
+            if (item.follow_loot_rules)
+                rows.push_back(&item);
+        }
+
+        return rows;
+    }
+
+    // How many rolls the player gets when this corpse is first opened.
+    uint32 CountRollsOnOpen(Player const* player, Creature const* creature)
+    {
+        if (!StartsRollsOnOpen(player, creature))
+            return 0;
+
+        Loot const& loot = creature->loot;
+        std::vector<LootItem const*> rows =
+            GetRollRows(loot, player->GetGroup()->GetLootThreshold());
+
+        return std::count_if(rows.begin(), rows.end(),
+            [&](LootItem const* item)
+            {
+                return item->AllowedForPlayer(
+                    player, loot.sourceWorldObjectGUID);
+            });
+    }
+
+    // Does what Player::SendLoot does when a corpse is first opened.
+    void StartGroupRolls(
+        Player* player,
+        Creature* creature,
+        uint32& startedRolls)
+    {
+        if (!StartsRollsOnOpen(player, creature))
+            return;
+
+        Loot* loot = &creature->loot;
+        Group* group = player->GetGroup();
+
+        // The core rolls looted rows too. A row can be taken before the
+        // group switches loot method or threshold.
+        std::vector<LootItem const*> rows =
+            GetRollRows(*loot, group->GetLootThreshold());
+        if (std::any_of(rows.begin(), rows.end(),
+                [](LootItem const* item) { return item->is_looted; }))
+        {
+            return;
+        }
+
+        // Leave the corpse unopened when its rolls would not be shown, so
+        // that a later click can start them.
+        uint32 rolls = CountRollsOnOpen(player, creature);
+        if (rolls && startedRolls &&
+            startedRolls + rolls > CLIENT_ROLL_FRAMES)
+        {
+            return;
+        }
+
+        if (group->GetLootMethod() == GROUP_LOOT)
+            group->GroupLoot(loot, creature);
+        else
+            group->NeedBeforeGreed(loot, creature);
+
+        loot->loot_type = LOOT_CORPSE;
+        startedRolls += rolls;
+    }
+
     bool IsReservedByGroupLootRules(
         Player const* player,
         Loot const& loot,
@@ -568,6 +670,9 @@ bool AOELootServer::CanPacketReceive(WorldSession* session, WorldPacket const& p
     std::vector<RegularLootCandidate> regularCandidates;
     std::vector<QuestLootCandidate> questCandidates;
 
+    // SendLoot starts the clicked corpse's rolls below.
+    uint32 startedRolls = CountRollsOnOpen(player, mainCreature);
+
     for (Creature* creature : nearbyCorpses)
     {
 
@@ -581,6 +686,9 @@ bool AOELootServer::CanPacketReceive(WorldSession* session, WorldPacket const& p
             continue;
 
         processedCreatures.push_back(creature);
+
+        // Before any row is moved, or the core would roll a moved one.
+        StartGroupRolls(player, creature, startedRolls);
 
         // Gold does not consume a loot-window row.
         if (loot->gold > 0)
