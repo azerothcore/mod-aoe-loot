@@ -420,18 +420,17 @@ namespace
             if (underThresholdOnly && !item->is_underthreshold)
                 continue;
 
-            // Filling a carry limit here would block the clicked corpse's copy.
-            ItemTemplate const* proto =
-                sObjectMgr->GetItemTemplate(item->itemid);
-            if (proto && HasCarryLimit(proto) &&
-                std::any_of(
-                    mainLoot.items.begin(),
-                    mainLoot.items.end(),
-                    [item](LootItem const& mainItem)
-                    {
-                        return !mainItem.is_looted &&
-                            mainItem.itemid == item->itemid;
-                    }))
+            // Keep room under a carry limit for the clicked corpse's copy.
+            uint32 mainCount = 0;
+            for (LootItem const& mainItem : mainLoot.items)
+            {
+                if (!mainItem.is_looted && mainItem.itemid == item->itemid)
+                    mainCount += mainItem.count;
+            }
+
+            if (mainCount &&
+                player->CanTakeMoreSimilarItems(
+                    item->itemid, mainCount + item->count) != EQUIP_ERR_OK)
             {
                 continue;
             }
