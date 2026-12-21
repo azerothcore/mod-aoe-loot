@@ -383,7 +383,10 @@ namespace
 
     // Conditional items are one shared row with a list per player, so they
     // go straight to the bags instead of onto the clicked corpse.
-    void StoreConditionalLoot(Player* player, Creature* creature)
+    void StoreConditionalLoot(
+        Player* player,
+        Creature* creature,
+        Loot const& mainLoot)
     {
         Loot* loot = &creature->loot;
         Group const* group = player->GetGroup();
@@ -403,7 +406,7 @@ namespace
             LootItem* item = loot->LootItemInSlot(
                 slot, player, nullptr, nullptr, &conditem);
 
-            if (!item || item->is_looted || !conditem || conditem->is_looted)
+            if (!item || item->is_looted || !conditem)
                 continue;
 
             // StoreLootItem releases the loot window on any of these.
@@ -416,6 +419,22 @@ namespace
 
             if (underThresholdOnly && !item->is_underthreshold)
                 continue;
+
+            // Filling a carry limit here would block the clicked corpse's copy.
+            ItemTemplate const* proto =
+                sObjectMgr->GetItemTemplate(item->itemid);
+            if (proto && HasCarryLimit(proto) &&
+                std::any_of(
+                    mainLoot.items.begin(),
+                    mainLoot.items.end(),
+                    [item](LootItem const& mainItem)
+                    {
+                        return !mainItem.is_looted &&
+                            mainItem.itemid == item->itemid;
+                    }))
+            {
+                continue;
+            }
 
             // Leave it on the corpse without an inventory error.
             ItemPosCountVec dest;
@@ -884,7 +903,7 @@ bool AOELootServer::CanPacketReceive(WorldSession* session, WorldPacket const& p
     }
 
     for (Creature* creature : processedCreatures)
-        StoreConditionalLoot(player, creature);
+        StoreConditionalLoot(player, creature, *mainLoot);
 
     // Apply all successfully collected gold to the selected corpse.
     mainLoot->gold = totalGold;
