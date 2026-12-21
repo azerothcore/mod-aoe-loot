@@ -485,7 +485,9 @@ namespace
 
     void CompactTransferredRegularLoot(Loot* loot)
     {
+        // A quest item roll counts the regular rows in its slot.
         if (!loot ||
+            HasPendingRoll(*loot) ||
             !std::all_of(
                 loot->items.begin(),
                 loot->items.end(),
