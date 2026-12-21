@@ -381,6 +381,60 @@ namespace
             item.is_underthreshold;
     }
 
+    // Conditional items are one shared row with a list per player, so they
+    // go straight to the bags instead of onto the clicked corpse.
+    void StoreConditionalLoot(Player* player, Creature* creature)
+    {
+        Loot* loot = &creature->loot;
+        Group const* group = player->GetGroup();
+
+        // Above the threshold they are roll items on their own corpse.
+        bool underThresholdOnly = group &&
+            group->GetLootMethod() != FREE_FOR_ALL &&
+            group->GetLootMethod() != ROUND_ROBIN;
+
+        // The core's pickup path and hooks read the player's loot GUID.
+        ObjectGuid previousLootGuid = player->GetLootGUID();
+        player->SetLootGUID(creature->GetGUID());
+
+        for (uint8 slot = 0; slot < loot->items.size(); ++slot)
+        {
+            QuestItem* conditem = nullptr;
+            LootItem* item = loot->LootItemInSlot(
+                slot, player, nullptr, nullptr, &conditem);
+
+            if (!item || item->is_looted || !conditem || conditem->is_looted)
+                continue;
+
+            // StoreLootItem releases the loot window on any of these.
+            if (item->is_blocked ||
+                item->rollWinnerGUID ||
+                !item->AllowedForPlayer(player, loot->sourceWorldObjectGUID))
+            {
+                continue;
+            }
+
+            if (underThresholdOnly && !item->is_underthreshold)
+                continue;
+
+            // Leave it on the corpse without an inventory error.
+            ItemPosCountVec dest;
+            if (player->CanStoreNewItem(
+                    NULL_BAG, NULL_SLOT, dest, item->itemid, item->count) !=
+                EQUIP_ERR_OK)
+            {
+                continue;
+            }
+
+            sScriptMgr->OnPlayerAfterCreatureLoot(player);
+
+            InventoryResult msg;
+            player->StoreLootItem(slot, loot, msg);
+        }
+
+        player->SetLootGUID(previousLootGuid);
+    }
+
     void CompactTransferredRegularLoot(Loot* loot)
     {
         if (!loot ||
@@ -828,6 +882,9 @@ bool AOELootServer::CanPacketReceive(WorldSession* session, WorldPacket const& p
                 sourceItem.count - amountToAdd);
         }
     }
+
+    for (Creature* creature : processedCreatures)
+        StoreConditionalLoot(player, creature);
 
     // Apply all successfully collected gold to the selected corpse.
     mainLoot->gold = totalGold;
