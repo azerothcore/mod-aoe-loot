@@ -386,7 +386,7 @@ namespace
     void StoreConditionalLoot(
         Player* player,
         Creature* creature,
-        Loot const& mainLoot)
+        Loot& mainLoot)
     {
         Loot* loot = &creature->loot;
         Group const* group = player->GetGroup();
@@ -420,12 +420,22 @@ namespace
             if (underThresholdOnly && !item->is_underthreshold)
                 continue;
 
-            // Keep room under a carry limit for the clicked corpse's copy.
+            // Keep room under a carry limit for the copies this player can
+            // still take from the clicked corpse, quest rows included.
             uint32 mainCount = 0;
-            for (LootItem const& mainItem : mainLoot.items)
+            uint32 mainSlots = mainLoot.GetMaxSlotInLootFor(player);
+            for (uint32 mainSlot = 0; mainSlot < mainSlots; ++mainSlot)
             {
-                if (!mainItem.is_looted && mainItem.itemid == item->itemid)
-                    mainCount += mainItem.count;
+                LootItem const* mainItem =
+                    mainLoot.LootItemInSlot(mainSlot, player);
+
+                if (mainItem && !mainItem->is_looted &&
+                    mainItem->itemid == item->itemid &&
+                    mainItem->AllowedForPlayer(
+                        player, mainLoot.sourceWorldObjectGUID))
+                {
+                    mainCount += mainItem->count;
+                }
             }
 
             if (mainCount &&
