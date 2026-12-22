@@ -421,21 +421,35 @@ namespace
                 continue;
 
             // Keep room under a carry limit for the copies this player can
-            // still take from the clicked corpse, quest rows included.
+            // loot from the clicked corpse, quest rows included.
             uint32 mainCount = 0;
             uint32 mainSlots = mainLoot.GetMaxSlotInLootFor(player);
             for (uint32 mainSlot = 0; mainSlot < mainSlots; ++mainSlot)
             {
-                LootItem const* mainItem =
-                    mainLoot.LootItemInSlot(mainSlot, player);
+                QuestItem* mainQuest = nullptr;
+                QuestItem* mainCond = nullptr;
+                LootItem const* mainItem = mainLoot.LootItemInSlot(
+                    mainSlot, player, &mainQuest, nullptr, &mainCond);
 
-                if (mainItem && !mainItem->is_looted &&
-                    mainItem->itemid == item->itemid &&
-                    mainItem->AllowedForPlayer(
+                if (!mainItem || mainItem->is_looted ||
+                    mainItem->itemid != item->itemid ||
+                    !mainItem->AllowedForPlayer(
                         player, mainLoot.sourceWorldObjectGUID))
                 {
-                    mainCount += mainItem->count;
+                    continue;
                 }
+
+                // The window lists a conditional row only for players who
+                // met its condition at the kill.
+                if (!mainQuest && !mainCond &&
+                    (!mainItem->conditions.empty() ||
+                        IsReservedByGroupLootRules(
+                            player, mainLoot, *mainItem)))
+                {
+                    continue;
+                }
+
+                mainCount += mainItem->count;
             }
 
             if (mainCount &&
