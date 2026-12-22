@@ -483,7 +483,7 @@ namespace
             item.is_underthreshold;
     }
 
-    // The most any quest in the player's log requires of an item.
+    // The most any quest the player is still working on requires of an item.
     uint32 GetQuestObjectiveCount(Player const* player, uint32 itemId)
     {
         uint32 maxNeeded = 0;
@@ -492,7 +492,7 @@ namespace
         {
             uint32 questId = player->GetQuestSlotQuestId(slot);
 
-            if (!questId)
+            if (player->GetQuestStatus(questId) != QUEST_STATUS_INCOMPLETE)
                 continue;
 
             Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
@@ -521,8 +521,12 @@ namespace
 
         for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
         {
-            Quest const* quest = sObjectMgr->GetQuestTemplate(
-                player->GetQuestSlotQuestId(slot));
+            uint32 questId = player->GetQuestSlotQuestId(slot);
+
+            if (player->GetQuestStatus(questId) != QUEST_STATUS_INCOMPLETE)
+                continue;
+
+            Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
 
             if (!quest)
                 continue;
