@@ -357,8 +357,9 @@ namespace
                 isPending);
     }
 
-    // Whether a player can still vote on or collect a row. is_blocked does
-    // not tell: Group::GroupLoot leaves it set on rows everyone auto-passed.
+    // Whether a player can still win or collect a row. is_blocked does not
+    // tell: Group::GroupLoot leaves it set on rows everyone auto-passed. With
+    // a member who passes on loot, a roll stays open after the last vote.
     bool HasOpenRollOrWonItem(Creature const* creature)
     {
         Loot const& loot = creature->loot;
@@ -393,7 +394,7 @@ namespace
                         roll->playerVote.end(),
                         [](auto const& vote)
                         {
-                            return vote.second == NOT_EMITED_YET;
+                            return vote.second != PASS;
                         });
             });
     }
