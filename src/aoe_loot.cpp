@@ -483,6 +483,115 @@ namespace
             item.is_underthreshold;
     }
 
+    // How many of an item the player's window for this corpse offers, by the
+    // rules of the core's LootView.
+    uint32 CountInLootWindow(Player* player, Loot& loot, uint32 itemId)
+    {
+        // Under these methods the master looter sees every conditional row.
+        Group const* group = player->GetGroup();
+        bool isMasterLooter = group &&
+            group->GetLootMethod() != FREE_FOR_ALL &&
+            group->GetLootMethod() != ROUND_ROBIN &&
+            group->GetMasterLooterGuid() == player->GetGUID();
+
+        uint32 count = 0;
+        uint32 slots = loot.GetMaxSlotInLootFor(player);
+        for (uint32 slot = 0; slot < slots; ++slot)
+        {
+            QuestItem* qitem = nullptr;
+            QuestItem* conditem = nullptr;
+            LootItem const* item = loot.LootItemInSlot(
+                slot, player, &qitem, nullptr, &conditem);
+
+            if (!item || item->is_looted || item->itemid != itemId ||
+                !item->AllowedForPlayer(player, loot.sourceWorldObjectGUID))
+            {
+                continue;
+            }
+
+            // Others see a conditional row only if they met its condition at
+            // the kill.
+            if (!qitem && !conditem &&
+                ((!item->conditions.empty() && !isMasterLooter) ||
+                    IsReservedByGroupLootRules(player, loot, *item)))
+            {
+                continue;
+            }
+
+            count += item->count;
+        }
+
+        return count;
+    }
+
+    // Conditional items are one shared row with a list per player, so they
+    // go straight to the bags instead of onto the clicked corpse.
+    void StoreConditionalLoot(
+        Player* player,
+        Creature* creature,
+        Loot& mainLoot)
+    {
+        Loot* loot = &creature->loot;
+        Group const* group = player->GetGroup();
+
+        // Above the threshold they are roll items on their own corpse.
+        bool underThresholdOnly = group &&
+            group->GetLootMethod() != FREE_FOR_ALL &&
+            group->GetLootMethod() != ROUND_ROBIN;
+
+        // The core's pickup path and hooks read the player's loot GUID.
+        ObjectGuid previousLootGuid = player->GetLootGUID();
+        player->SetLootGUID(creature->GetGUID());
+
+        for (uint8 slot = 0; slot < loot->items.size(); ++slot)
+        {
+            QuestItem* conditem = nullptr;
+            LootItem* item = loot->LootItemInSlot(
+                slot, player, nullptr, nullptr, &conditem);
+
+            if (!item || item->is_looted || !conditem)
+                continue;
+
+            // StoreLootItem releases the loot window on any of these.
+            if (item->is_blocked ||
+                item->rollWinnerGUID ||
+                !item->AllowedForPlayer(player, loot->sourceWorldObjectGUID))
+            {
+                continue;
+            }
+
+            if (underThresholdOnly && !item->is_underthreshold)
+                continue;
+
+            // Keep room under a carry limit for the clicked corpse's copies.
+            uint32 mainCount =
+                CountInLootWindow(player, mainLoot, item->itemid);
+
+            if (mainCount &&
+                player->CanTakeMoreSimilarItems(
+                    item->itemid, mainCount + item->count) != EQUIP_ERR_OK)
+            {
+                continue;
+            }
+
+            // Leave it on the corpse without an inventory error.
+            ItemPosCountVec dest;
+            if (player->CanStoreNewItem(
+                    NULL_BAG, NULL_SLOT, dest, item->itemid, item->count) !=
+                EQUIP_ERR_OK)
+            {
+                continue;
+            }
+
+            sScriptMgr->OnPlayerAfterCreatureLoot(player);
+
+            InventoryResult msg;
+            player->StoreLootItem(slot, loot, msg);
+        }
+
+        player->SetLootGUID(previousLootGuid);
+    }
+
     void CompactTransferredRegularLoot(Loot* loot)
     {
         // A quest item roll counts the regular rows in its slot.
@@ -580,6 +689,10 @@ bool AOELootServer::CanPacketReceive(WorldSession* session, WorldPacket const& p
 
     // A new loot window replaces the tracked one
     ForgetAoeLootWindow(player);
+
+    // The core refuses to open the corpse and sends the error.
+    if (player->HasPlayerFlag(PLAYER_FLAGS_NO_PLAY_TIME))
+        return true;
 
     // Check if module is enabled
     if (!sConfigMgr->GetOption<bool>("AOELoot.Enable", true))
@@ -938,6 +1051,9 @@ bool AOELootServer::CanPacketReceive(WorldSession* session, WorldPacket const& p
                 sourceItem.count - amountToAdd);
         }
     }
+
+    for (Creature* creature : processedCreatures)
+        StoreConditionalLoot(player, creature, *mainLoot);
 
     // Apply all successfully collected gold to the selected corpse.
     mainLoot->gold = totalGold;
