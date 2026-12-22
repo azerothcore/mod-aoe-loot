@@ -549,6 +549,10 @@ bool AOELootServer::CanPacketReceive(WorldSession* session, WorldPacket const& p
     // A new loot window replaces the tracked one
     ForgetAoeLootWindow(player);
 
+    // The core refuses to open the corpse and sends the error.
+    if (player->HasPlayerFlag(PLAYER_FLAGS_NO_PLAY_TIME))
+        return true;
+
     // Check if module is enabled
     if (!sConfigMgr->GetOption<bool>("AOELoot.Enable", true))
         return true;
