@@ -483,6 +483,67 @@ namespace
             item.is_underthreshold;
     }
 
+    // The most any quest in the player's log requires of an item.
+    uint32 GetQuestObjectiveCount(Player const* player, uint32 itemId)
+    {
+        uint32 maxNeeded = 0;
+
+        for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+        {
+            uint32 questId = player->GetQuestSlotQuestId(slot);
+
+            if (!questId)
+                continue;
+
+            Quest const* quest = sObjectMgr->GetQuestTemplate(questId);
+
+            if (!quest)
+                continue;
+
+            for (uint8 j = 0; j < QUEST_ITEM_OBJECTIVES_COUNT; ++j)
+            {
+                if (quest->RequiredItemId[j] == itemId)
+                {
+                    maxNeeded =
+                        std::max(maxNeeded, quest->RequiredItemCount[j]);
+                }
+            }
+        }
+
+        return maxNeeded;
+    }
+
+    // The same, or the amount of a quest source item (ItemDrop) the core's
+    // Player::HasQuestForItem lets drop.
+    uint32 GetQuestItemNeed(Player const* player, ItemTemplate const* proto)
+    {
+        uint32 needed = GetQuestObjectiveCount(player, proto->ItemId);
+
+        for (uint8 slot = 0; slot < MAX_QUEST_LOG_SIZE; ++slot)
+        {
+            Quest const* quest = sObjectMgr->GetQuestTemplate(
+                player->GetQuestSlotQuestId(slot));
+
+            if (!quest)
+                continue;
+
+            for (uint8 j = 0; j < QUEST_SOURCE_ITEM_IDS_COUNT; ++j)
+            {
+                if (quest->ItemDrop[j] != proto->ItemId)
+                    continue;
+
+                uint32 quantity = quest->ItemDropQuantity[j]
+                    ? quest->ItemDropQuantity[j]
+                    : proto->GetMaxStackSize();
+
+                needed = std::max({ needed, quantity,
+                    uint32(std::max<int32>(proto->MaxCount, 0)) });
+            }
+        }
+
+        return needed;
+    }
+
     // How many of an item the player's window for this corpse offers, by the
     // rules of the core's LootView.
     uint32 CountInLootWindow(Player* player, Loot& loot, uint32 itemId)
@@ -499,9 +560,10 @@ namespace
         for (uint32 slot = 0; slot < slots; ++slot)
         {
             QuestItem* qitem = nullptr;
+            QuestItem* ffaitem = nullptr;
             QuestItem* conditem = nullptr;
             LootItem const* item = loot.LootItemInSlot(
-                slot, player, &qitem, nullptr, &conditem);
+                slot, player, &qitem, &ffaitem, &conditem);
 
             if (!item || item->is_looted || item->itemid != itemId ||
                 !item->AllowedForPlayer(player, loot.sourceWorldObjectGUID))
@@ -509,10 +571,11 @@ namespace
                 continue;
             }
 
-            // Others see a conditional row only if they met its condition at
-            // the kill.
-            if (!qitem && !conditem &&
-                ((!item->conditions.empty() && !isMasterLooter) ||
+            // Others see a free-for-all row only with their own copy, and a
+            // conditional one only if they met its condition at the kill.
+            if (!qitem && !ffaitem && !conditem &&
+                (item->freeforall ||
+                    (!item->conditions.empty() && !isMasterLooter) ||
                     IsReservedByGroupLootRules(player, loot, *item)))
             {
                 continue;
@@ -524,8 +587,8 @@ namespace
         return count;
     }
 
-    // Conditional items are one shared row with a list per player, so they
-    // go straight to the bags instead of onto the clicked corpse.
+    // Conditional rows keep their state per player or per corpse, so they go
+    // straight to the bags instead of onto the clicked corpse.
     void StoreConditionalLoot(
         Player* player,
         Creature* creature,
@@ -534,8 +597,8 @@ namespace
         Loot* loot = &creature->loot;
         Group const* group = player->GetGroup();
 
-        // Above the threshold they are roll items on their own corpse.
-        bool underThresholdOnly = group &&
+        // Rows that are rolled or handed out stay on their own corpse.
+        bool usesLootRules = group &&
             group->GetLootMethod() != FREE_FOR_ALL &&
             group->GetLootMethod() != ROUND_ROBIN;
 
@@ -543,14 +606,19 @@ namespace
         ObjectGuid previousLootGuid = player->GetLootGUID();
         player->SetLootGUID(creature->GetGUID());
 
-        for (uint8 slot = 0; slot < loot->items.size(); ++slot)
+        for (uint8 slot = 0; slot < loot->GetMaxSlotInLootFor(player); ++slot)
         {
+            QuestItem* qitem = nullptr;
+            QuestItem* ffaitem = nullptr;
             QuestItem* conditem = nullptr;
             LootItem* item = loot->LootItemInSlot(
-                slot, player, nullptr, nullptr, &conditem);
+                slot, player, &qitem, &ffaitem, &conditem);
 
-            if (!item || item->is_looted || !conditem)
+            if (!item || item->is_looted || item->conditions.empty() ||
+                (!qitem && !ffaitem && !conditem))
+            {
                 continue;
+            }
 
             // StoreLootItem releases the loot window on any of these.
             if (item->is_blocked ||
@@ -560,8 +628,14 @@ namespace
                 continue;
             }
 
-            if (underThresholdOnly && !item->is_underthreshold)
+            // Free-for-all rows are never rolled, and quest rows never get
+            // is_underthreshold.
+            if (usesLootRules &&
+                ((conditem && !item->is_underthreshold) ||
+                    (qitem && item->follow_loot_rules)))
+            {
                 continue;
+            }
 
             // Keep room under a carry limit for the clicked corpse's copies.
             uint32 mainCount =
@@ -570,6 +644,17 @@ namespace
             if (mainCount &&
                 player->CanTakeMoreSimilarItems(
                     item->itemid, mainCount + item->count) != EQUIP_ERR_OK)
+            {
+                continue;
+            }
+
+            // A quest row the quests do not need in full stays for a hand loot.
+            ItemTemplate const* proto =
+                sObjectMgr->GetItemTemplate(item->itemid);
+
+            if (qitem && proto &&
+                player->GetItemCount(item->itemid, true) + mainCount +
+                    item->count > GetQuestItemNeed(player, proto))
             {
                 continue;
             }
@@ -869,38 +954,8 @@ bool AOELootServer::CanPacketReceive(WorldSession* session, WorldPacket const& p
                 continue;
             }
 
-            uint32 maxNeeded = 0;
-
-            for (uint8 slot = 0;
-                 slot < MAX_QUEST_LOG_SIZE;
-                 ++slot)
-            {
-                uint32 questId =
-                    player->GetQuestSlotQuestId(slot);
-
-                if (!questId)
-                    continue;
-
-                Quest const* quest =
-                    sObjectMgr->GetQuestTemplate(questId);
-
-                if (!quest)
-                    continue;
-
-                for (uint8 j = 0;
-                     j < QUEST_ITEM_OBJECTIVES_COUNT;
-                     ++j)
-                {
-                    if (quest->RequiredItemId[j] ==
-                            questItem.itemid &&
-                        quest->RequiredItemCount[j] >
-                            maxNeeded)
-                    {
-                        maxNeeded =
-                            quest->RequiredItemCount[j];
-                    }
-                }
-            }
+            uint32 maxNeeded =
+                GetQuestObjectiveCount(player, questItem.itemid);
 
             if (maxNeeded == 0)
                 continue;
