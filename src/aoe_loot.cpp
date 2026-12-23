@@ -357,6 +357,48 @@ namespace
                 isPending);
     }
 
+    // Whether a player can still win or collect a row. is_blocked does not
+    // tell: Group::GroupLoot leaves it set on rows everyone auto-passed. With
+    // a member who passes on loot, a roll stays open after the last vote.
+    bool HasOpenRollOrWonItem(Creature const* creature)
+    {
+        Loot const& loot = creature->loot;
+
+        auto isWon = [](LootItem const& item)
+        {
+            return !item.is_looted && item.rollWinnerGUID;
+        };
+
+        if (std::any_of(loot.items.begin(), loot.items.end(), isWon) ||
+            std::any_of(
+                loot.quest_items.begin(),
+                loot.quest_items.end(),
+                isWon))
+        {
+            return true;
+        }
+
+        Group const* group = creature->GetLootRecipientGroup();
+
+        if (!group)
+            return false;
+
+        std::vector<Roll const*> rolls = group->GetRolls();
+
+        return std::any_of(rolls.begin(), rolls.end(),
+            [&](Roll const* roll)
+            {
+                return roll->isValid() && roll->getTarget() == &loot &&
+                    std::any_of(
+                        roll->playerVote.begin(),
+                        roll->playerVote.end(),
+                        [](auto const& vote)
+                        {
+                            return vote.second != PASS;
+                        });
+            });
+    }
+
     // Rolls start when a corpse is first opened. Master Loot has none, and
     // sends its candidate list for the opened corpse only.
     bool StartsRollsOnOpen(Player const* player, Creature const* creature)
@@ -416,11 +458,30 @@ namespace
             });
     }
 
+    // Rolls still on the player's screen.
+    uint32 CountUnansweredRolls(Player const* player)
+    {
+        Group const* group = player->GetGroup();
+
+        if (!group)
+            return 0;
+
+        std::vector<Roll const*> rolls = group->GetRolls();
+
+        return std::count_if(rolls.begin(), rolls.end(),
+            [&](Roll const* roll)
+            {
+                auto vote = roll->playerVote.find(player->GetGUID());
+                return vote != roll->playerVote.end() &&
+                    vote->second == NOT_EMITED_YET;
+            });
+    }
+
     // Does what Player::SendLoot does when a corpse is first opened.
     void StartGroupRolls(
         Player* player,
         Creature* creature,
-        uint32& startedRolls)
+        uint32& shownRolls)
     {
         if (!StartsRollsOnOpen(player, creature))
             return;
@@ -441,8 +502,8 @@ namespace
         // Leave the corpse unopened when its rolls would not be shown, so
         // that a later click can start them.
         uint32 rolls = CountRollsOnOpen(player, creature);
-        if (rolls && startedRolls &&
-            startedRolls + rolls > CLIENT_ROLL_FRAMES)
+        if (rolls && shownRolls &&
+            shownRolls + rolls > CLIENT_ROLL_FRAMES)
         {
             return;
         }
@@ -453,7 +514,7 @@ namespace
             group->NeedBeforeGreed(loot, creature);
 
         loot->loot_type = LOOT_CORPSE;
-        startedRolls += rolls;
+        shownRolls += rolls;
     }
 
     bool IsReservedByGroupLootRules(
@@ -838,7 +899,6 @@ bool AOELootServer::CanPacketReceive(WorldSession* session, WorldPacket const& p
                 c->GetGUID() == targetGuid ||
                 !c->HasDynamicFlag(UNIT_DYNFLAG_LOOTABLE) ||
                 c->loot.loot_type == LOOT_SKINNING ||
-                HasPendingRoll(c->loot) ||
                 !player->isAllowedToLoot(c);
         });
 
@@ -875,7 +935,8 @@ bool AOELootServer::CanPacketReceive(WorldSession* session, WorldPacket const& p
     std::vector<QuestLootCandidate> questCandidates;
 
     // SendLoot starts the clicked corpse's rolls below.
-    uint32 startedRolls = CountRollsOnOpen(player, mainCreature);
+    uint32 shownRolls = CountUnansweredRolls(player) +
+        CountRollsOnOpen(player, mainCreature);
 
     for (Creature* creature : nearbyCorpses)
     {
@@ -892,7 +953,7 @@ bool AOELootServer::CanPacketReceive(WorldSession* session, WorldPacket const& p
         processedCreatures.push_back(creature);
 
         // Before any row is moved, or the core would roll a moved one.
-        StartGroupRolls(player, creature, startedRolls);
+        StartGroupRolls(player, creature, shownRolls);
 
         // Gold does not consume a loot-window row.
         if (loot->gold > 0)
@@ -1125,7 +1186,8 @@ bool AOELootServer::CanPacketReceive(WorldSession* session, WorldPacket const& p
 
         CompactTransferredRegularLoot(loot);
 
-        if (!loot->isLooted())
+        // A roll can be open on a row that unlootedCount does not count.
+        if (!loot->isLooted() || HasOpenRollOrWonItem(creature))
             continue;
 
         creature->AllLootRemovedFromCorpse();
