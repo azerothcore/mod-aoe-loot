@@ -20,6 +20,7 @@
 #include "Item.h"
 #include "ObjectMgr.h"
 #include "World.h"
+#include "WorldConfig.h"
 #include <algorithm>
 #include <limits>
 
